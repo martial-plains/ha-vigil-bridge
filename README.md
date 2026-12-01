@@ -37,6 +37,25 @@ Setting controls (status light, startup tone, motion detection, speaker volume, 
 observed from the Netvue app, and a camera shared with you may refuse them. Enable them under the
 camera's device page (entities named "... control") if you want to try.
 
+## Phone notifications
+
+The integration fires a `netvue_vigil_event` event for every new event Netvue lists. Use it in an automation:
+
+```yaml
+alias: Netvue event notification
+triggers:
+  - trigger: event
+    event_type: netvue_vigil_event
+actions:
+  - action: notify.mobile_app_YOUR_PHONE
+    data:
+      title: "{{ trigger.event.data.name }}"
+      message: "Netvue reported activity"
+```
+
+Netvue only lists events when motion detection is on for the camera, so turn that on first. For people and
+vehicle alerts that do not depend on Netvue, use Frigate on the camera's RTSP stream.
+
 ## License
 
 Copyright (c) 2026 Allister Isaiah Harvey

@@ -17,6 +17,14 @@ from .const import DOMAIN
 from .netvue_client import NetvueClient, NetvueError, summarize_status
 
 _LOGGER = logging.getLogger(__name__)
+_PRIVATE = {"wifiSsid", "wifiIp", "localKey", "wifiPort"}
+
+
+def scrub(value):
+    """A copy of the shadow's reported state without network names, addresses or keys."""
+    if isinstance(value, dict):
+        return {k: scrub(v) for k, v in value.items() if k not in _PRIVATE}
+    return value
 
 
 class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
@@ -29,6 +37,8 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self.events: dict[str, list] = {}   # serial -> events in the last 24 hours, newest first as Netvue sends them
         self._seen: dict[str, set] = {}
         self._polls = 0
+        self._event_scale = None            # 1000 (milliseconds) or 1 (seconds), learned from the first reply
+        self.raw: dict[str, dict] = {}      # last reported shadow per camera, private fields removed
 
     async def _async_setup(self) -> None:
         try:
@@ -43,9 +53,16 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
     async def _poll_events(self, device: dict) -> None:
         """Read recent events; anything new after the first poll is fired as a netvue_vigil_event."""
         serial = device["serialNumber"]
-        now = int(time.time() * 1000)
+        now = time.time()
+        # The time unit Netvue expects was never seen, so try milliseconds then seconds until one returns events.
+        scales = [self._event_scale] if self._event_scale else [1000, 1]
+        events: list = []
         try:
-            events = await self.client.events(device, now - 86400000, now, limit=20)
+            for scale in scales:
+                events = await self.client.events(device, (now - 86400) * scale, now * scale, limit=20)
+                if events:
+                    self._event_scale = scale
+                    break
         except NetvueError as err:
             _LOGGER.debug("Events for one camera failed: %s", err)
             return
@@ -71,7 +88,9 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         for device in self.devices:
             serial = device["serialNumber"]
             try:
-                data[serial] = summarize_status(await self.client.shadow(device))
+                shadow = await self.client.shadow(device)
+                data[serial] = summarize_status(shadow)
+                self.raw[serial] = scrub((shadow.get("state") or {}).get("reported") or {})
             except NetvueError as err:
                 errors += 1
                 _LOGGER.debug("Status for one camera failed: %s", err)

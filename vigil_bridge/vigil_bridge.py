@@ -37,7 +37,30 @@ function keepAudioFlowing(track) {
     el.volume = 0.01;
     document.body.appendChild(el);
     el.play().catch(e => say('audio player ' + e.name));
+    watchLevel(track);
   } catch (e) { say('audio player failed ' + e.name); }
+}
+// Logs how loud the camera's audio is (0 = silence), so a missing microphone can be told apart from a lost track.
+function watchLevel(track) {
+  try {
+    const ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(new MediaStream([track]));
+    const an = ctx.createAnalyser();
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    let n = 0, peak = 0;
+    const timer = setInterval(() => {
+      an.getFloatTimeDomainData(buf);
+      for (const v of buf) peak = Math.max(peak, Math.abs(v));
+      if (++n % 5 === 0) { say('audio peak ' + peak.toFixed(4) + ' (track ' + track.readyState + ', muted ' + track.muted + ')'); peak = 0; }
+      if (n >= 30) clearInterval(timer);
+    }, 1000);
+  } catch (e) { say('level meter failed ' + e.name); }
+}
+async function reportSent() {
+  if (!pc) return;
+  const stats = await pc.getStats();
+  stats.forEach(r => { if (r.type === 'outbound-rtp') say('sending ' + r.kind + ': ' + r.packetsSent + ' packets'); });
 }
 async function run() {
   AgoraRTC.disableLogUpload();
@@ -103,6 +126,7 @@ async function publish(tracks) {
   await pc.setRemoteDescription({type: 'answer', sdp: await r.text()});
   pc.onconnectionstatechange = () => say('publish ' + pc.connectionState);
   say('publishing');
+  setTimeout(reportSent, 8000);
 }
 run().catch(e => say('failed ' + (e.code || '') + ' ' + e.message));
 </script>""".replace("SDK_URL", SDK)

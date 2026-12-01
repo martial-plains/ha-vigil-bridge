@@ -22,6 +22,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: NetvueC
              "rtsaAvailable": d.get("rtsaAvailable"), "owner": d.get("ownerID") == coordinator.client.user_id}
             for d in coordinator.devices
         ],
+        "reported": list(coordinator.raw.values()),
+        "event_time_unit": {1000: "milliseconds", 1: "seconds", None: "not learned (no events seen)"}[coordinator._event_scale],
         "status": [{k: v for k, v in s.items()} for s in (coordinator.data or {}).values()],
         "event_counts": {f"camera{i}": len(v) for i, v in enumerate(coordinator.events.values())},
         "event_fields": sorted({k for v in coordinator.events.values() for e in v if isinstance(e, dict) for k in e}),
