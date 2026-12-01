@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import HomeAssistant
@@ -14,6 +15,8 @@ from . import NetvueConfigEntry
 from .bridge import Bridge, BridgeError
 from .const import DEFAULT_SESSION_MINUTES
 from .entity import NetvueEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: NetvueConfigEntry, add: AddConfigEntryEntitiesCallback) -> None:
@@ -47,20 +50,26 @@ class NetvueCamera(NetvueEntity, Camera):
     def available(self) -> bool:
         return super().available and self.status.get("online") is not False
 
-    async def _ensure_running(self) -> None:
+    async def _ensure_running(self) -> bool:
+        """Start a bridge session if needed; True once go2rtc has a live source."""
         async with self._lock:
             if await self._bridge.is_publishing(self._stream):
-                return
+                return True
             await self._bridge.start(self._stream, DEFAULT_SESSION_MINUTES)
             for _ in range(40):
                 await asyncio.sleep(1)
                 if await self._bridge.is_publishing(self._stream):
-                    return
+                    return True
+            return False
 
     async def stream_source(self) -> str | None:
         try:
-            await self._ensure_running()
-        except BridgeError:
+            live = await self._ensure_running()
+        except BridgeError as err:
+            _LOGGER.warning("Cannot start %s: %s", self._stream, err)
+            return None
+        if not live:
+            _LOGGER.warning("Stream %s did not go live within 40 s; check the Vigil bridge app log", self._stream)
             return None
         return f"rtsp://{self._bridge.rtsp_host}:8554/{self._stream}"
 

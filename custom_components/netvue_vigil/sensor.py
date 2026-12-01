@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import NetvueConfigEntry
+from .bridge import BridgeError
 from .entity import NetvueEntity
 
 
@@ -37,8 +38,18 @@ SENSORS = (
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: NetvueConfigEntry, add: AddConfigEntryEntitiesCallback) -> None:
-    coordinator = entry.runtime_data.coordinator
-    add(NetvueSensor(coordinator, d, desc) for d in coordinator.devices for desc in SENSORS)
+    data = entry.runtime_data
+    coordinator = data.coordinator
+    entities = [NetvueSensor(coordinator, d, desc) for d in coordinator.devices for desc in SENSORS]
+    try:
+        streams = {c["name"]: c["stream"] for c in await data.bridge.cameras()}
+    except BridgeError:
+        streams = {}
+    for d in coordinator.devices:
+        stream = streams.get(d.get("deviceName"))
+        if stream:
+            entities.append(NetvueRtspSensor(coordinator, d, f"rtsp://{data.bridge.rtsp_host}:8554/{stream}"))
+    add(entities)
 
 
 class NetvueSensor(NetvueEntity, SensorEntity):
@@ -50,3 +61,20 @@ class NetvueSensor(NetvueEntity, SensorEntity):
     @property
     def native_value(self):
         return self.status.get(self.entity_description.key)
+
+
+class NetvueRtspSensor(NetvueEntity, SensorEntity):
+    """The camera's RTSP address, for VLC, Frigate or other players. It only plays while a session is running."""
+
+    _attr_name = "RTSP stream address"
+    _attr_icon = "mdi:cctv"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, device: dict, url: str) -> None:
+        super().__init__(coordinator, device)
+        self._url = url
+        self._attr_unique_id = f"{self._serial}_rtsp_url"
+
+    @property
+    def native_value(self) -> str:
+        return self._url
