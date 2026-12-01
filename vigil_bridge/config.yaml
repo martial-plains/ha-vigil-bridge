@@ -1,0 +1,25 @@
+name: Vigil bridge
+version: "0.1.0"
+slug: vigil_bridge
+description: Bridges a Netvue camera (Agora) into go2rtc so Home Assistant can play it
+arch:
+  - amd64
+init: false
+startup: application
+boot: auto
+ports:
+  8099/tcp: 8099
+options:
+  email: ""
+  password: ""
+  go2rtc_url: "http://homeassistant.local:1984"
+  stream: vigil
+  camera_index: 0
+  control_token: ""
+schema:
+  email: str
+  password: password
+  go2rtc_url: str
+  stream: str
+  camera_index: int
+  control_token: password
