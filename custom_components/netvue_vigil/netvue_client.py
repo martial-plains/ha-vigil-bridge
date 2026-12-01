@@ -69,6 +69,7 @@ class NetvueClient:
         self.udid = udid or uuid.uuid4().hex
         self.token = self.refresh_token = ""
         self.user_id = 0
+        self._sts_cache = {}
         self._skew_ms = 0  # local clock minus server clock
 
     def _headers(self, signed):
@@ -137,7 +138,13 @@ class NetvueClient:
         """Temporary AWS credentials. The type depends on the service and on whether you own the device."""
         owner = device.get("ownerID") == self.user_id
         kind = (1 if owner else 2) if service == "IoT" else (3 if owner else 4)
+        key = (device["groupId"], kind)
+        cached = self._sts_cache.get(key)
+        if cached and cached[0] > time.time():
+            return cached[1]
         data = await self._request("GET", f"{API_LOCAL}/sts/client?area=global&groupId={device['groupId']}&type={kind}")
+        # the credentials last an hour; reuse them for most of it
+        self._sts_cache[key] = (time.time() + min(int(data.get("expireTime", 3600)) - 300, 3000), data)
         return data
 
     async def _iot(self, device, method, body=None):
@@ -162,6 +169,9 @@ class NetvueClient:
                     raise NetvueError(f"AWS IoT answered HTTP {resp.status}")
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise NetvueError(f"Shadow request failed: {type(err).__name__}") from err
+        except NetvueError:
+            self._sts_cache.clear()  # the credentials may have gone stale
+            raise
         return data
 
     async def shadow(self, device):
@@ -173,7 +183,8 @@ class NetvueClient:
         "statusLight": lambda v: isinstance(v, bool),
         "startUpTone": lambda v: isinstance(v, bool),
         "speakerVolume": lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100,
-        "motion": lambda v: isinstance(v, dict) and set(v) <= {"on", "sensitivity"} and v
+        "flip": lambda v: isinstance(v, bool),
+        "motion": lambda v: isinstance(v, dict) and set(v) <= {"on", "sensitivity", "pir"} and v
                   and all(isinstance(x, (bool, int)) for x in v.values()),
     }
 
@@ -244,27 +255,58 @@ class NetvueClient:
         return data.get("events", [])
 
 
+def _timestamps(node):
+    """Every numeric 'timestamp' inside the shadow's metadata."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "timestamp" and isinstance(value, (int, float)):
+                yield value
+            else:
+                yield from _timestamps(value)
+
+
 def summarize_status(shadow):
-    """The useful parts of a shadow, without network names, addresses or keys."""
+    """The useful parts of a shadow. Network names and addresses are included under wifi_ssid / wifi_ip
+    (shown only by sensors that are off by default) and must be removed before anything is shared."""
     state = shadow.get("state") or {}
     rep = state.get("reported") or {}
     want = state.get("desired") or {}
     net = rep.get("netStatus") or {}
     motion = rep.get("motion") or {}
     want_motion = want.get("motion") or {}
+    storage = rep.get("extStorage") or {}
+    proto = rep.get("protocolVersion") or {}
+    meta = (shadow.get("metadata") or {}).get("reported") or {}
+    stamps = list(_timestamps(meta))
     return {
         "want_status_light": want.get("statusLight"), "want_startup_tone": want.get("startUpTone"),
         "want_speaker_volume": want.get("speakerVolume"), "want_motion_on": want_motion.get("on"),
-        "want_motion_sensitivity": want_motion.get("sensitivity"),
+        "want_motion_sensitivity": want_motion.get("sensitivity"), "want_pir": want_motion.get("pir"),
+        "want_flip": want.get("flip"),
         "online": rep.get("connected"), "sleeping": rep.get("sleep"),
         "wifi_signal": net.get("wifiSignalStrength"), "wifi_noise": net.get("wifiNoiseStrength"),
+        "wifi_ssid": net.get("wifiSsid"), "wifi_ip": net.get("wifiIp"),
         "firmware": rep.get("romVersion"), "upgrade_state": rep.get("upgradeState"),
         "speaker_volume": rep.get("speakerVolume"), "flip": rep.get("flip"),
         "night_vision_mode": rep.get("nightVisionMode"), "status_light": rep.get("statusLight"),
         "startup_tone": rep.get("startUpTone"), "light_brightness": rep.get("lightBrightness"),
         "motion_on": motion.get("on"), "motion_sensitivity": motion.get("sensitivity"),
-        "motion_pir": motion.get("pir"), "storage_status": (rep.get("extStorage") or {}).get("status"),
+        "motion_pir": motion.get("pir"), "motion_bd": motion.get("bd"),
+        "motion_time": motion.get("time"), "motion_zone": motion.get("zone"),
+        "motion_zones": motion.get("zone2"), "motion_schedule": motion.get("time2"),
+        "sleep_timer": rep.get("sleepTimer"),
+        "storage_status": storage.get("status"), "storage_total": storage.get("totalSize"),
+        "storage_free": storage.get("freeSize"), "storage_recorded": storage.get("recordedSize"),
+        "storage_available": rep.get("extStorageAvailable"),
+        "lib_version": rep.get("libVersion"), "git_sha": rep.get("gitSha"),
+        "protocol": f"{proto.get('server')}/{proto.get('client')}" if proto else None,
+        "ldc": rep.get("ldc"), "vcodec": rep.get("vcodec"),
+        "last_report": max(stamps) if stamps else None,
+        "connected_since": ((meta.get("connected") or {}).get("timestamp")),
     }
+
+
+PRIVATE_STATUS_KEYS = ("wifi_ssid", "wifi_ip")
 
 
 async def _selftest():
@@ -288,7 +330,8 @@ async def _selftest():
             except NetvueError as err:
                 print(f"Events for {d.get('deviceName')}: {err}")
         if devices:
-            status = summarize_status(await client.shadow(devices[0]))
+            status = {k: v for k, v in summarize_status(await client.shadow(devices[0])).items()
+                      if k not in PRIVATE_STATUS_KEYS}
             print("Status OK:", json.dumps(status))
             session = await client.play_agora(devices[0])
             print("Play OK: appId", len(session["appId"]), "chars, channel", len(session["channel"]),

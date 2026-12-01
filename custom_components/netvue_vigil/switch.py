@@ -25,6 +25,8 @@ CONTROLS = (
     ("status_light", "Status light control", "want_status_light", lambda v: {"statusLight": v}),
     ("startup_tone", "Startup tone control", "want_startup_tone", lambda v: {"startUpTone": v}),
     ("motion_on", "Motion detection control", "want_motion_on", lambda v: {"motion": {"on": v}}),
+    ("pir", "PIR sensor control", "want_pir", lambda v: {"motion": {"pir": v}}),
+    ("flip", "Flip image control", "want_flip", lambda v: {"flip": v}),
 )
 
 

@@ -22,6 +22,9 @@ SENSORS = (
     BinarySensorEntityDescription(key="status_light", name="Status light", entity_category=D),
     BinarySensorEntityDescription(key="startup_tone", name="Startup tone", entity_category=D),
     BinarySensorEntityDescription(key="flip", name="Image flipped", entity_category=D),
+    BinarySensorEntityDescription(key="motion_bd", name="Motion option bd (meaning unconfirmed)",
+                                  entity_category=D, entity_registry_enabled_default=False),
+    BinarySensorEntityDescription(key="storage_available", name="SD card usable", entity_category=D),
 )
 
 

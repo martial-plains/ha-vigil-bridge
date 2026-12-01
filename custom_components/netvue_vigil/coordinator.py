@@ -28,15 +28,16 @@ def scrub(value):
 
 
 class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
-    """Polls each camera's status (read-only) once a minute."""
+    """Polls each camera's status (read-only) every 30 seconds."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: NetvueClient) -> None:
-        super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry, update_interval=timedelta(seconds=60))
+        super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry, update_interval=timedelta(seconds=30))
         self.client = client
         self.devices: list[dict] = []
         self.events: dict[str, list] = {}   # serial -> events in the last 24 hours, newest first as Netvue sends them
         self._seen: dict[str, set] = {}
         self._polls = 0
+        self.seen_motion: dict[str, list] = {}  # serial -> [(unix time, event)] detected here in the last 24 hours
         self._event_scale = None            # 1000 (milliseconds) or 1 (seconds), learned from the first reply
         self.raw: dict[str, dict] = {}      # last reported shadow per camera, private fields removed
 
@@ -49,6 +50,19 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             if "answered HTTP" in text and "HTTP 5" not in text:  # Netvue said no, so the login is wrong
                 raise ConfigEntryAuthFailed(text) from err
             raise UpdateFailed(str(err)) from err
+
+    def _check_motion(self, device: dict, before: dict | None, after: dict) -> None:
+        """Experimental: the camera's reported motion.time seems to hold the last motion; fire an event when it changes."""
+        new = after.get("motion_time")
+        if before is None or not new or new == before.get("motion_time"):
+            return
+        event = {"type": "motion", "time": new, "zone": after.get("motion_zone")}
+        self.hass.bus.async_fire(f"{DOMAIN}_event", {
+            "serial": device["serialNumber"], "name": device.get("deviceName"), "event": event})
+        log = self.seen_motion.setdefault(device["serialNumber"], [])
+        log.append((time.time(), event))
+        cutoff = time.time() - 86400
+        self.seen_motion[device["serialNumber"]] = [x for x in log if x[0] >= cutoff]
 
     async def _poll_events(self, device: dict) -> None:
         """Read recent events; anything new after the first poll is fired as a netvue_vigil_event."""
@@ -80,7 +94,7 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         data: dict[str, dict] = {}
         errors = 0
         self._polls += 1
-        if self._polls % 30 == 0:  # firmware versions change rarely
+        if self._polls % 60 == 0:  # firmware versions change rarely
             try:
                 self.devices = await self.client.devices() or self.devices
             except NetvueError:
@@ -90,6 +104,7 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             try:
                 shadow = await self.client.shadow(device)
                 data[serial] = summarize_status(shadow)
+                self._check_motion(device, (self.data or {}).get(serial), data[serial])
                 self.raw[serial] = scrub((shadow.get("state") or {}).get("reported") or {})
             except NetvueError as err:
                 errors += 1
