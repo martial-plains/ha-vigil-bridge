@@ -7,7 +7,7 @@ account and cameras. Needs: aiohttp.
 Self-test:  python3 netvue_client.py   (asks for the email and password, shows what comes back
 with secrets hidden)
 """
-import asyncio, getpass, hashlib, hmac, json, re, time, uuid
+import asyncio, datetime, getpass, hashlib, hmac, json, re, time, urllib.parse, uuid
 
 import aiohttp
 
@@ -41,6 +41,24 @@ def app_id_from(token):
     if not (token.startswith("006") and re.fullmatch(r"[0-9a-fA-F]{32}", app_id)):
         raise NetvueError("Unexpected Agora token format")
     return app_id
+
+
+def sigv4_headers(method, host, path, query, headers, payload, region, service, access_key, secret_key, amz_date):
+    """AWS Signature Version 4. `headers` are the lowercase headers to sign (must include host
+    and x-amz-date). Returns the Authorization header value."""
+    date = amz_date[:8]
+    names = sorted(headers)
+    canonical_headers = "".join(f"{k}:{str(headers[k]).strip()}\n" for k in names)
+    signed = ";".join(names)
+    canonical = "\n".join([method, path, query, canonical_headers, signed,
+                           hashlib.sha256(payload).hexdigest()])
+    scope = f"{date}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    key = ("AWS4" + secret_key).encode()
+    for part in (date, region, service, "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}"
 
 
 class NetvueClient:
@@ -115,6 +133,33 @@ class NetvueClient:
         data = await self._request("GET", f"{API_LOCAL}/devices/v3")
         return data.get("devices", [])
 
+    async def _sts(self, device, service="IoT"):
+        """Temporary AWS credentials. The type depends on the service and on whether you own the device."""
+        owner = device.get("ownerID") == self.user_id
+        kind = (1 if owner else 2) if service == "IoT" else (3 if owner else 4)
+        data = await self._request("GET", f"{API_LOCAL}/sts/client?area=global&groupId={device['groupId']}&type={kind}")
+        return data
+
+    async def shadow(self, device):
+        """The camera's status and settings (AWS IoT device shadow), read only."""
+        creds = await self._sts(device)
+        host = device["iotEndpoint"]
+        region = device.get("iotRegion") or "us-east-1"
+        path = f"/things/{device['serialNumber']}/shadow"
+        amz = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        headers = {"host": host, "x-amz-date": amz, "x-amz-security-token": creds["sessionToken"]}
+        auth = sigv4_headers("GET", host, path, "", headers, b"", region, "iotdata",
+                             creds["accessKeyId"], creds["secretAccessKey"], amz)
+        send = {"x-amz-date": amz, "x-amz-security-token": creds["sessionToken"], "authorization": auth}
+        try:
+            async with self._http.get(f"https://{host}{path}", headers=send, timeout=TIMEOUT) as resp:
+                data = await resp.json(content_type=None)
+                if resp.status != 200:
+                    raise NetvueError(f"AWS IoT answered HTTP {resp.status}")
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            raise NetvueError(f"Shadow request failed: {type(err).__name__}") from err
+        return data
+
     async def play_agora(self, device):
         """Ask for a live Agora session; returns appId, channel and token."""
         region = device.get("region") or "us-east-1"
@@ -127,6 +172,31 @@ class NetvueClient:
         param = data["param"][0]
         return {"appId": app_id_from(param["token"]), "channel": param["channel"], "token": param["token"]}
 
+    async def events(self, device, start_ms, end_ms, limit=20):
+        """Recent events for a camera in a time window (read only). Returns the raw list."""
+        region = device.get("region") or "us-east-1"
+        url = (f"https://{region}-api2.netvue.co/devices/{device['serialNumber']}/events"
+               f"?startTime={int(start_ms)}&endTime={int(end_ms)}&limit={int(limit)}")
+        data = await self._request("GET", url)
+        return data.get("events", [])
+
+
+def summarize_status(shadow):
+    """The useful parts of a shadow, without network names, addresses or keys."""
+    rep = (shadow.get("state") or {}).get("reported") or {}
+    net = rep.get("netStatus") or {}
+    motion = rep.get("motion") or {}
+    return {
+        "online": rep.get("connected"), "sleeping": rep.get("sleep"),
+        "wifi_signal": net.get("wifiSignalStrength"), "wifi_noise": net.get("wifiNoiseStrength"),
+        "firmware": rep.get("romVersion"), "upgrade_state": rep.get("upgradeState"),
+        "speaker_volume": rep.get("speakerVolume"), "flip": rep.get("flip"),
+        "night_vision_mode": rep.get("nightVisionMode"), "status_light": rep.get("statusLight"),
+        "startup_tone": rep.get("startUpTone"), "light_brightness": rep.get("lightBrightness"),
+        "motion_on": motion.get("on"), "motion_sensitivity": motion.get("sensitivity"),
+        "motion_pir": motion.get("pir"), "storage_status": (rep.get("extStorage") or {}).get("status"),
+    }
+
 
 async def _selftest():
     email = input("Netvue email (use the second account): ")
@@ -137,8 +207,20 @@ async def _selftest():
         print("Login OK")
         devices = await client.devices()
         for i, d in enumerate(devices):
-            print(f"[{i}] {d.get('deviceName')}  rtsaAvailable={d.get('rtsaAvailable')}")
+            role = "owner" if d.get("ownerID") == client.user_id else "shared with you"
+            print(f"[{i}] {d.get('deviceName')}  model={d.get('productCode')}  {role}  rtsaAvailable={d.get('rtsaAvailable')}")
+        print(f"{len(devices)} camera(s) on this account")
+        now = int(time.time() * 1000)
+        for d in devices:
+            try:
+                ev = await client.events(d, now - 7 * 86400000, now)
+                keys = sorted(ev[0].keys()) if ev else []
+                print(f"Events for {d.get('deviceName')}: {len(ev)} in 7 days; fields: {keys}")
+            except NetvueError as err:
+                print(f"Events for {d.get('deviceName')}: {err}")
         if devices:
+            status = summarize_status(await client.shadow(devices[0]))
+            print("Status OK:", json.dumps(status))
             session = await client.play_agora(devices[0])
             print("Play OK: appId", len(session["appId"]), "chars, channel", len(session["channel"]),
                   "chars, token", len(session["token"]), "chars")

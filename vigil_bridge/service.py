@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Copyright (c) 2026 Allister Isaiah Harvey
-"""Vigil bridge service: start/stop a live session on demand over a tiny HTTP API.
 
-POST /start?token=T&minutes=10   POST /stop?token=T   GET /status?token=T
+"""Vigil bridge service: start/stop live sessions for your cameras over a tiny HTTP API.
+
+GET  /cameras?token=T                       list cameras and their go2rtc stream names
+POST /start?token=T&camera=X&minutes=10     X = number, stream name, or "all"
+POST /stop?token=T&camera=X                 same choices for X
+GET  /status?token=T
+If the account has one camera, "camera" can be left out.
 """
-import asyncio, json, pathlib, secrets, sys, threading, uuid
+import asyncio, json, pathlib, re, secrets, sys, threading, uuid
 
 import aiohttp
 from aiohttp import web
@@ -15,9 +20,8 @@ import vigil_bridge as bridge
 
 OPTS = json.load(open("/data/options.json"))
 KEY = secrets.token_urlsafe(16)
-PAGE_URL = f"http://127.0.0.1:{bridge.PORT}/{KEY}/"
-WHIP_URL = f"{OPTS['go2rtc_url'].rstrip('/')}/api/webrtc?dst={OPTS['stream']}"
-state = {"client": None, "device": None, "task": None, "loop": None}
+BASE = OPTS["go2rtc_url"].rstrip("/")
+state = {"client": None, "devices": [], "streams": [], "tasks": {}, "loop": None}
 
 
 def stable_udid():
@@ -27,11 +31,26 @@ def stable_udid():
     return path.read_text().strip()
 
 
-def get_session():  # runs in the page server's thread
+def make_streams(devices):
+    """vigil_front_door, vigil_garage, ... (a number is added to repeated names)."""
+    names, seen = [], {}
+    for i, d in enumerate(devices):
+        slug = re.sub(r"[^a-z0-9]+", "_", (d.get("deviceName") or f"camera{i}").lower()).strip("_") or f"camera{i}"
+        seen[slug] = seen.get(slug, 0) + 1
+        names.append(slug if seen[slug] == 1 else f"{slug}_{seen[slug]}")
+    return [f"{OPTS['stream_prefix']}_{n}" for n in names]
+
+
+def get_session(cam):  # runs in the page server's thread
     try:
-        return asyncio.run_coroutine_threadsafe(state["client"].play_agora(state["device"]), state["loop"]).result(30)
+        device = state["devices"][int(cam)]
+        return asyncio.run_coroutine_threadsafe(state["client"].play_agora(device), state["loop"]).result(30)
     except NetvueError as err:
         raise ValueError(str(err))
+
+
+def whip_url(cam):
+    return f"{BASE}/api/webrtc?dst={state['streams'][int(cam)]}"
 
 
 async def ensure_login():
@@ -39,25 +58,45 @@ async def ensure_login():
         http = aiohttp.ClientSession()
         client = NetvueClient(http, OPTS["email"], OPTS["password"], udid=stable_udid())
         await client.login()
-        devices = await client.devices()
-        state["device"] = devices[OPTS["camera_index"]]
+        state["devices"] = await client.devices()
+        state["streams"] = make_streams(state["devices"])
         state["client"] = client
+        for i, s in enumerate(state["streams"]):
+            print(f"camera {i}: {state['devices'][i].get('deviceName')} -> stream '{s}'", flush=True)
 
 
-async def run_session(minutes):
+def pick(request):
+    """Return the camera indexes the request asks for."""
+    value = request.query.get("camera")
+    count = len(state["devices"])
+    if value is None:
+        if count == 1:
+            return [0]
+        raise web.HTTPBadRequest(text="several cameras: pass camera=<number|stream name|all>")
+    if value == "all":
+        return list(range(count))
+    if value.isdigit() and int(value) < count:
+        return [int(value)]
+    if value in state["streams"]:
+        return [state["streams"].index(value)]
+    raise web.HTTPBadRequest(text="unknown camera")
+
+
+async def run_session(index, minutes):
     from playwright.async_api import async_playwright
 
+    url = f"http://127.0.0.1:{bridge.PORT}/{KEY}/?cam={index}"
     async with async_playwright() as p:
         browser = await p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
         try:
             page = await browser.new_page()
-            page.on("console", lambda m: print(m.text, flush=True) if m.text.startswith("BRIDGE ") else None)
-            await page.goto(PAGE_URL)
+            page.on("console", lambda m: print(f"[{index}] {m.text}", flush=True) if m.text.startswith("BRIDGE ") else None)
+            await page.goto(url)
             await asyncio.sleep(minutes * 60)
         finally:
             await browser.close()
-            state["task"] = None
-            print("session ended", flush=True)
+            state["tasks"].pop(index, None)
+            print(f"[{index}] session ended", flush=True)
 
 
 def authed(request):
@@ -66,42 +105,65 @@ def authed(request):
         raise web.HTTPForbidden(text="bad token")
 
 
-async def start(request):
+async def prepare(request):
     authed(request)
-    minutes = min(float(request.query.get("minutes", 10)), 30)
-    if state["task"]:
-        return web.json_response({"status": "already running"})
     try:
         await ensure_login()
     except NetvueError as err:
-        return web.json_response({"status": "login failed", "error": str(err)}, status=502)
-    state["task"] = asyncio.create_task(run_session(minutes))
-    return web.json_response({"status": "started", "minutes": minutes})
+        raise web.HTTPBadGateway(text=f"login failed: {err}")
+
+
+async def cameras(request):
+    await prepare(request)
+    return web.json_response([
+        {"index": i, "name": d.get("deviceName"), "stream": state["streams"][i], "running": i in state["tasks"]}
+        for i, d in enumerate(state["devices"])
+    ])
+
+
+async def start(request):
+    await prepare(request)
+    minutes = min(float(request.query.get("minutes", 10)), 30)
+    started = []
+    for i in pick(request):
+        if i not in state["tasks"]:
+            state["tasks"][i] = asyncio.create_task(run_session(i, minutes))
+            started.append(state["streams"][i])
+    return web.json_response({"started": started, "minutes": minutes})
 
 
 async def stop(request):
-    authed(request)
-    if state["task"]:
-        state["task"].cancel()
-    return web.json_response({"status": "stopping"})
+    await prepare(request)
+    stopped = []
+    for i in pick(request):
+        task = state["tasks"].get(i)
+        if task:
+            task.cancel()
+            stopped.append(state["streams"][i])
+    return web.json_response({"stopping": stopped})
 
 
 async def status(request):
     authed(request)
-    return web.json_response({"running": state["task"] is not None})
+    return web.json_response({"running": [state["streams"][i] for i in state["tasks"]] if state["streams"] else []})
 
 
 async def main():
     if not OPTS["control_token"]:
         sys.exit("Set a control_token in the app options.")
     state["loop"] = asyncio.get_running_loop()
-    server = bridge.make_server(get_session, WHIP_URL, KEY)
+    server = bridge.make_server(get_session, whip_url, KEY)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     app = web.Application()
-    app.add_routes([web.post("/start", start), web.post("/stop", stop), web.get("/status", status)])
+    app.add_routes([web.get("/cameras", cameras), web.post("/start", start),
+                    web.post("/stop", stop), web.get("/status", status)])
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", 8099).start()
+    try:
+        await ensure_login()  # prints the camera list and stream names to the log
+    except NetvueError as err:
+        print(f"Netvue login failed: {err}", flush=True)
     print("Vigil bridge ready on port 8099", flush=True)
     await asyncio.Event().wait()
 

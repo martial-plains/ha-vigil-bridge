@@ -1,0 +1,24 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Netvue Vigil",
+        "description": "Sign in with your Netvue account and point this at the Vigil bridge app and go2rtc.",
+        "data": {
+          "email": "Netvue email",
+          "password": "Netvue password",
+          "bridge_url": "Vigil bridge app address (port 8099)",
+          "bridge_token": "Bridge control token",
+          "go2rtc_url": "go2rtc address (port 1984)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Netvue rejected the email or password.",
+      "bridge_unreachable": "Could not reach the Vigil bridge app. Check the address, the token and that the app is running."
+    },
+    "abort": {
+      "already_configured": "This Netvue account is already set up."
+    }
+  }
+}

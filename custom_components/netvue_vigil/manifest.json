@@ -1,0 +1,11 @@
+{
+  "domain": "netvue_vigil",
+  "name": "Netvue Vigil",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/martial-plains/ha-vigil-bridge",
+  "issue_tracker": "https://github.com/martial-plains/ha-vigil-bridge/issues",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "0.1.0"
+}

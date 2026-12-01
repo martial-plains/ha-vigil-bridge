@@ -12,6 +12,7 @@ go2rtc needs an (empty) stream named like the 3rd argument:  streams: { vigil: "
 Runs one live session of [minutes] (default 10) to spare the camera battery, then quits.
 """
 import asyncio, getpass, json, os, secrets, sys, threading, urllib.request
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import aiohttp
@@ -41,7 +42,7 @@ async function run() {
     } catch (e) { say('subscribe failed ' + (e.code || e.name)); }
   });
   me.on('user-left', () => say('camera left'));
-  const s = await (await fetch('session', {method: 'POST'})).json();
+  const s = await (await fetch('session' + location.search, {method: 'POST'})).json();
   if (s.error) throw new Error(s.error);
   await me.join(s.appId, s.channel, s.token, null);
   say('joined');
@@ -56,7 +57,7 @@ async function publish(tracks) {
     pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && r();
     setTimeout(r, 2000);
   });
-  const r = await fetch('whip', {method: 'POST', headers: {'Content-Type': 'application/sdp'},
+  const r = await fetch('whip' + location.search, {method: 'POST', headers: {'Content-Type': 'application/sdp'},
                                  body: pc.localDescription.sdp});
   if (!r.ok) throw new Error('go2rtc answered HTTP ' + r.status);
   await pc.setRemoteDescription({type: 'answer', sdp: await r.text()});
@@ -68,6 +69,7 @@ run().catch(e => say('failed ' + (e.code || '') + ' ' + e.message));
 
 
 def make_server(get_session, whip_url, key):
+    """get_session(cam) and whip_url(cam) are called with the page's ?cam= value (or None)."""
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, body, kind):
             body = body.encode() if isinstance(body, str) else body
@@ -80,7 +82,10 @@ def make_server(get_session, whip_url, key):
 
         def ok(self, path):
             return (self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
-                    and self.path == f"/{key}/{path}")
+                    and urlsplit(self.path).path == f"/{key}/{path}")
+
+        def cam(self):
+            return parse_qs(urlsplit(self.path).query).get("cam", [None])[0]
 
         def do_GET(self):
             if not self.ok(""):
@@ -90,10 +95,10 @@ def make_server(get_session, whip_url, key):
         def do_POST(self):
             try:
                 if self.ok("session"):
-                    return self.reply(200, json.dumps(get_session()), "application/json")
+                    return self.reply(200, json.dumps(get_session(self.cam())), "application/json")
                 if self.ok("whip"):
                     sdp = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                    req = urllib.request.Request(whip_url, data=sdp, method="POST",
+                    req = urllib.request.Request(whip_url(self.cam()), data=sdp, method="POST",
                                                  headers={"Content-Type": "application/sdp"})
                     with urllib.request.urlopen(req, timeout=15) as resp:
                         return self.reply(200, resp.read(), "application/sdp")
@@ -141,7 +146,7 @@ def main(go2rtc, stream, minutes):
     client = NetvueClient(http, email, password)
     device = loop.run_until_complete(pick_camera(client))
 
-    def get_session():  # called from the page server's thread
+    def get_session(cam):  # called from the page server's thread
         try:
             return asyncio.run_coroutine_threadsafe(client.play_agora(device), loop).result(30)
         except NetvueError as err:
@@ -150,7 +155,7 @@ def main(go2rtc, stream, minutes):
     threading.Thread(target=loop.run_forever, daemon=True).start()
     key = secrets.token_urlsafe(16)
     whip_url = f"{go2rtc.rstrip('/')}/api/webrtc?dst={stream}"
-    server = make_server(get_session, whip_url, key)
+    server = make_server(get_session, lambda cam: whip_url, key)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Bridging for {minutes} min -> {whip_url}. Ctrl+C quits.")
     try:

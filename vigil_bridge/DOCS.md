@@ -5,15 +5,24 @@ so Home Assistant can play it.
 
 ## Setup
 
-1. Install the **go2rtc** app and add `vigil: ""` under `streams:` in its configuration.
+1. Install the **go2rtc** app.
 2. Fill in this app's options:
    - `email` / `password`: your Netvue account (a second account that the camera is shared with is a good idea)
    - `go2rtc_url`: `http://<HA-IP>:1984`
-   - `stream`: the stream name from step 1 (`vigil`)
-   - `camera_index`: `0` for the first camera
+   - `stream_prefix`: start of every stream name (default `vigil`)
    - `control_token`: a long random string; it protects the start/stop address
-3. Start the app.
-4. Add a **Generic Camera** with the stream source `rtsp://<HA-IP>:8554/vigil`.
+3. Start the app and open its **Log** tab. It lists every camera on the account and its stream
+   name, for example `camera 0: Front Door -> stream 'vigil_front_door'`.
+4. In the go2rtc app's configuration, add one empty stream per camera, using those names:
+   ```yaml
+   streams:
+     vigil_front_door: ""
+     vigil_garage: ""
+   ```
+5. For each camera, add a **Generic Camera** with the stream source
+   `rtsp://<HA-IP>:8554/<stream name>`.
+
+You can also see the list at `http://<HA-IP>:8099/cameras?token=YOURTOKEN`.
 
 ## Start and stop
 
@@ -22,15 +31,17 @@ The camera only streams while a session is running (this spares its battery). Ad
 ```yaml
 rest_command:
   vigil_start:
-    url: "http://<HA-IP>:8099/start?token=YOURTOKEN&minutes=10"
+    url: "http://<HA-IP>:8099/start?token=YOURTOKEN&camera={{ camera }}&minutes=10"
     method: post
   vigil_stop:
-    url: "http://<HA-IP>:8099/stop?token=YOURTOKEN"
+    url: "http://<HA-IP>:8099/stop?token=YOURTOKEN&camera={{ camera }}"
     method: post
 ```
 
-Call `rest_command.vigil_start` from a button or an automation.
-Sessions last up to 30 minutes.
+Call `rest_command.vigil_start` with `camera` set to a number (`0`), a stream name
+(`vigil_front_door`), or `all`. With a single camera you can leave `camera` out of the URL.
+Sessions last up to 30 minutes. Each running camera uses its own headless browser, so start
+only the ones you are watching.
 
 ## Notes
 
