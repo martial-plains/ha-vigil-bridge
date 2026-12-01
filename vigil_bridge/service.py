@@ -213,7 +213,7 @@ async def run_session(index, minutes):
 
     url = f"http://127.0.0.1:{bridge.PORT}/{KEY}/?cam={index}"
     async with async_playwright() as p:
-        browser = await p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+        browser = await p.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"])
         try:
             page = await browser.new_page()
             page.on("console", lambda m: print(f"[{index}] {m.text}", flush=True) if m.text.startswith("BRIDGE ") else None)

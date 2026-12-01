@@ -27,6 +27,18 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>Vigil bridge</title>
 <script>
 const say = m => console.log('BRIDGE ' + m);
 let me, pc;
+// Chrome only delivers a remote audio track's samples while something is consuming it, so a track that is
+// merely forwarded to go2rtc arrives silent. Attach each audio track to a (muted-output) player element.
+function keepAudioFlowing(track) {
+  try {
+    const el = document.createElement('audio');
+    el.srcObject = new MediaStream([track]);
+    el.autoplay = true;
+    el.volume = 0.01;
+    document.body.appendChild(el);
+    el.play().catch(e => say('audio player ' + e.name));
+  } catch (e) { say('audio player failed ' + e.name); }
+}
 async function run() {
   AgoraRTC.disableLogUpload();
   me = AgoraRTC.createClient({mode: 'rtc', codec: 'h264'});
@@ -38,6 +50,7 @@ async function run() {
       await me.subscribe(user, kind);
       const t = (kind === 'video' ? user.videoTrack : user.audioTrack).getMediaStreamTrack();
       tracks.push(t); say('got ' + kind);
+      if (kind === 'audio') keepAudioFlowing(t);
       if (kind === 'video' && !started) { started = true; setTimeout(() => publish(tracks), 1500); }
     } catch (e) { say('subscribe failed ' + (e.code || e.name)); }
   });
@@ -55,6 +68,7 @@ async function runRelay() {
   let started = false;
   rpc.ontrack = e => {
     tracks.push(e.track); say('got ' + e.track.kind);
+    if (e.track.kind === 'audio') keepAudioFlowing(e.track);
     if (e.track.kind === 'video' && !started) { started = true; setTimeout(() => publish(tracks), 1500); }
   };
   rpc.onconnectionstatechange = () => say('relay ' + rpc.connectionState);
@@ -150,7 +164,7 @@ async def watch(url, minutes):
         if os.environ.get("BRIDGE_BROWSER") == "webkit":  # Safari's engine
             browser = await p.webkit.launch(headless=True)
         else:
-            browser = await p.chromium.launch(channel="chrome", headless=True)
+            browser = await p.chromium.launch(channel="chrome", headless=True, args=["--autoplay-policy=no-user-gesture-required"])
         page = await browser.new_page()
         page.on("console", lambda m: print(m.text[7:]) if m.text.startswith("BRIDGE ") else None)
         await page.goto(url)
