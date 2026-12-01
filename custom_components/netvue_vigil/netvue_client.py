@@ -160,20 +160,48 @@ class NetvueClient:
             raise NetvueError(f"Shadow request failed: {type(err).__name__}") from err
         return data
 
-    async def play_agora(self, device):
-        """Ask for a live Agora session; returns appId, channel and token."""
+    async def play(self, device):
+        """Ask Netvue for a live session. The reply says which media service it picked."""
         region = device.get("region") or "us-east-1"
-        data = await self._request("POST", f"https://{region}-api2.netvue.co/devices/{device['serialNumber']}/play", {
+        return await self._request("POST", f"https://{region}-api2.netvue.co/devices/{device['serialNumber']}/play", {
             "serialNumber": device["serialNumber"], "callType": 0,
             "provider": "AGORA_WEBRTC", "mediaBackendVersion": MEDIA_BACKEND,
         })
-        if data.get("provider") != "AGORA_WEBRTC" or not data.get("param"):
-            first = (data.get("param") or [{}])[0]
-            keys = sorted(first.keys()) if isinstance(first, dict) else []
-            raise NetvueError(f"Netvue returned provider {data.get('provider')} "
-                              f"(reply fields {sorted(data.keys())}, param fields {keys})")
-        param = data["param"][0]
-        return {"appId": app_id_from(param["token"]), "channel": param["channel"], "token": param["token"]}
+
+    async def play_session(self, device):
+        """A live session as {kind: 'agora'|'relay', ...}; Netvue decides which per camera."""
+        data = await self.play(device)
+        provider = data.get("provider")
+        if provider == "AGORA_WEBRTC" and data.get("param"):
+            param = data["param"][0]
+            return {"kind": "agora", "appId": app_id_from(param["token"]),
+                    "channel": param["channel"], "token": param["token"]}
+        if provider == "NV_RELAY":
+            key = data.get("sessionKey") or ((data.get("param") or [{}])[0] or {}).get("sessionKey")
+            if not key:
+                raise NetvueError("Netvue's relay reply had no session key")
+            return {"kind": "relay", "reply": data}
+        raise NetvueError(f"Netvue returned provider {provider} (reply fields {sorted(data.keys())})")
+
+    async def play_agora(self, device):
+        """Agora details only (used by the self-test)."""
+        session = await self.play_session(device)
+        if session["kind"] != "agora":
+            raise NetvueError("This camera uses Netvue's relay, not Agora")
+        return session
+
+    async def relay_signal(self, device, reply, action, offer=None, external_id=""):
+        """Relay WebRTC signalling: action 'open' with an SDP offer returns {rtcAnswer}; 'close' ends it."""
+        region = device.get("region") or "us-east-1"
+        body = {
+            "serialNumber": device["serialNumber"], "provider": "NV_RELAY", "mediaBackendVersion": MEDIA_BACKEND,
+            "callType": reply.get("callType", 0), "sensorId": reply.get("sensorId"),
+            "sessionKey": reply.get("sessionKey") or reply["param"][0]["sessionKey"],
+            "rtcAction": action, "rtcClient": "web-client", "externalSessionId": external_id,
+        }
+        if action == "open":
+            body["offer"] = offer
+        return await self._request("POST", f"https://{region}-api2.netvue.co/devices/{device['serialNumber']}/play", body)
 
     async def events(self, device, start_ms, end_ms, limit=20):
         """Recent events for a camera in a time window (read only). Returns the raw list."""

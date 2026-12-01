@@ -21,7 +21,7 @@ import vigil_bridge as bridge
 OPTS = json.load(open("/data/options.json"))
 KEY = secrets.token_urlsafe(16)
 BASE = OPTS["go2rtc_url"].rstrip("/")
-state = {"client": None, "devices": [], "streams": [], "tasks": {}, "loop": None}
+state = {"client": None, "devices": [], "streams": [], "tasks": {}, "loop": None, "relay": {}}
 
 
 def stable_udid():
@@ -44,7 +44,22 @@ def make_streams(devices):
 def get_session(cam):  # runs in the page server's thread
     try:
         device = state["devices"][int(cam)]
-        return asyncio.run_coroutine_threadsafe(state["client"].play_agora(device), state["loop"]).result(30)
+        session = asyncio.run_coroutine_threadsafe(state["client"].play_session(device), state["loop"]).result(30)
+    except NetvueError as err:
+        raise ValueError(str(err))
+    state["relay"][int(cam)] = {"reply": session.get("reply"), "external": None}
+    return session
+
+
+def relay_signal(cam, body):  # runs in the page server's thread
+    index = int(cam)
+    entry = state["relay"][index]
+    if body.get("action") == "open":
+        entry["external"] = body.get("externalSessionId", "")
+    try:
+        return asyncio.run_coroutine_threadsafe(state["client"].relay_signal(
+            state["devices"][index], entry["reply"], body["action"], body.get("offer"),
+            body.get("externalSessionId", "")), state["loop"]).result(30)
     except NetvueError as err:
         raise ValueError(str(err))
 
@@ -95,6 +110,13 @@ async def run_session(index, minutes):
             await asyncio.sleep(minutes * 60)
         finally:
             await browser.close()
+            entry = state["relay"].pop(index, None)
+            if entry and entry.get("external") is not None:  # tell Netvue's relay we are done
+                try:
+                    await state["client"].relay_signal(state["devices"][index], entry["reply"], "close",
+                                                       None, entry["external"])
+                except Exception as err:
+                    print(f"[{index}] relay close failed: {type(err).__name__}", flush=True)
             state["tasks"].pop(index, None)
             print(f"[{index}] session ended", flush=True)
 
@@ -152,7 +174,7 @@ async def main():
     if not OPTS["control_token"]:
         sys.exit("Set a control_token in the app options.")
     state["loop"] = asyncio.get_running_loop()
-    server = bridge.make_server(get_session, whip_url, KEY)
+    server = bridge.make_server(get_session, whip_url, KEY, relay_signal)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     app = web.Application()
     app.add_routes([web.get("/cameras", cameras), web.post("/start", start),

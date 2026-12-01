@@ -44,8 +44,34 @@ async function run() {
   me.on('user-left', () => say('camera left'));
   const s = await (await fetch('session' + location.search, {method: 'POST'})).json();
   if (s.error) throw new Error(s.error);
+  if (s.kind === 'relay') return runRelay();
   await me.join(s.appId, s.channel, s.token, null);
   say('joined');
+}
+async function runRelay() {
+  say('using relay');
+  const rpc = new RTCPeerConnection({iceServers: [{urls: 'stun:webcs.agora.io:3478'}]});
+  const tracks = [];
+  let started = false;
+  rpc.ontrack = e => {
+    tracks.push(e.track); say('got ' + e.track.kind);
+    if (e.track.kind === 'video' && !started) { started = true; setTimeout(() => publish(tracks), 1500); }
+  };
+  rpc.onconnectionstatechange = () => say('relay ' + rpc.connectionState);
+  rpc.addTransceiver('audio', {direction: 'recvonly'});
+  rpc.addTransceiver('video', {direction: 'recvonly'});
+  await rpc.setLocalDescription(await rpc.createOffer({offerToReceiveAudio: true, offerToReceiveVideo: true}));
+  await new Promise(r => {
+    if (rpc.iceGatheringState === 'complete') return r();
+    rpc.onicegatheringstatechange = () => rpc.iceGatheringState === 'complete' && r();
+    setTimeout(r, 5000);
+  });
+  const r = await fetch('relay' + location.search, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'open', offer: rpc.localDescription.sdp, externalSessionId: crypto.randomUUID()})});
+  const a = await r.json();
+  if (a.error || !a.rtcAnswer) throw new Error(a.error || 'relay gave no answer');
+  await rpc.setRemoteDescription({type: 'answer', sdp: a.rtcAnswer});
+  say('relay answered');
 }
 async function publish(tracks) {
   pc = new RTCPeerConnection({iceServers: []});
@@ -68,8 +94,9 @@ run().catch(e => say('failed ' + (e.code || '') + ' ' + e.message));
 </script>""".replace("SDK_URL", SDK)
 
 
-def make_server(get_session, whip_url, key):
-    """get_session(cam) and whip_url(cam) are called with the page's ?cam= value (or None)."""
+def make_server(get_session, whip_url, key, relay=None):
+    """get_session(cam) and whip_url(cam) are called with the page's ?cam= value (or None).
+    relay(cam, body) handles the relay signalling the page posts (body is the parsed JSON)."""
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, body, kind):
             body = body.encode() if isinstance(body, str) else body
@@ -96,6 +123,9 @@ def make_server(get_session, whip_url, key):
             try:
                 if self.ok("session"):
                     return self.reply(200, json.dumps(get_session(self.cam())), "application/json")
+                if self.ok("relay") and relay:
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                    return self.reply(200, json.dumps(relay(self.cam(), body)), "application/json")
                 if self.ok("whip"):
                     sdp = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                     req = urllib.request.Request(whip_url(self.cam()), data=sdp, method="POST",
@@ -146,16 +176,27 @@ def main(go2rtc, stream, minutes):
     client = NetvueClient(http, email, password)
     device = loop.run_until_complete(pick_camera(client))
 
+    played = {}
+
     def get_session(cam):  # called from the page server's thread
         try:
-            return asyncio.run_coroutine_threadsafe(client.play_agora(device), loop).result(30)
+            session = asyncio.run_coroutine_threadsafe(client.play_session(device), loop).result(30)
+        except NetvueError as err:
+            raise ValueError(str(err))
+        played["reply"] = session.get("reply")
+        return session
+
+    def relay(cam, body):
+        try:
+            return asyncio.run_coroutine_threadsafe(client.relay_signal(
+                device, played["reply"], body["action"], body.get("offer"), body.get("externalSessionId", "")), loop).result(30)
         except NetvueError as err:
             raise ValueError(str(err))
 
     threading.Thread(target=loop.run_forever, daemon=True).start()
     key = secrets.token_urlsafe(16)
     whip_url = f"{go2rtc.rstrip('/')}/api/webrtc?dst={stream}"
-    server = make_server(get_session, lambda cam: whip_url, key)
+    server = make_server(get_session, lambda cam: whip_url, key, relay)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Bridging for {minutes} min -> {whip_url}. Ctrl+C quits.")
     try:

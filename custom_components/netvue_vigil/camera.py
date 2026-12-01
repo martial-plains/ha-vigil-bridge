@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.core import HomeAssistant
@@ -45,6 +46,34 @@ class NetvueCamera(NetvueEntity, Camera):
         self._stream = stream
         self._lock = asyncio.Lock()
         self._attr_unique_id = f"{self._serial}_camera"
+        self._last_image: bytes | None = None
+        self._image_path: str | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Load the last saved picture so there is a preview even while the camera is not streaming."""
+        await super().async_added_to_hass()
+        self._image_path = self.hass.config.path(f".storage/netvue_vigil_{self._serial}.jpg")
+
+        def load() -> bytes | None:
+            try:
+                with open(self._image_path, "rb") as f:
+                    return f.read()
+            except OSError:
+                return None
+
+        self._last_image = await self.hass.async_add_executor_job(load)
+
+    async def _remember(self, image: bytes) -> None:
+        self._last_image = image
+        if self._image_path:
+            def save() -> None:
+                try:
+                    with open(self._image_path, "wb") as f:
+                        f.write(image)
+                except OSError:
+                    pass
+
+            await self.hass.async_add_executor_job(save)
 
     @property
     def available(self) -> bool:
@@ -71,10 +100,21 @@ class NetvueCamera(NetvueEntity, Camera):
         if not live:
             _LOGGER.warning("Stream %s did not go live within 40 s; check the Vigil bridge app log", self._stream)
             return None
+        self.hass.async_create_task(self._grab_after_live())
         return f"rtsp://{self._bridge.rtsp_host}:8554/{self._stream}"
 
+    async def _grab_after_live(self) -> None:
+        """Save one picture a few seconds after the stream starts, so the preview is not empty later."""
+        await asyncio.sleep(5)
+        image = await self._bridge.snapshot(self._stream)
+        if image:
+            await self._remember(image)
+
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
-        """A still only while a session is already running; never wakes the camera."""
+        """A fresh still while a session is running; otherwise the last one seen. Never wakes the camera."""
         if await self._bridge.is_publishing(self._stream):
-            return await self._bridge.snapshot(self._stream)
-        return None
+            image = await self._bridge.snapshot(self._stream)
+            if image:
+                await self._remember(image)
+                return image
+        return self._last_image
