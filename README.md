@@ -1,9 +1,9 @@
 # Vigil bridge apps for Home Assistant
 
-[![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FYOUR_GITHUB_USERNAME%2Fha-vigil-bridge)
+[![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmartial-plains%2Fha-vigil-bridge)
 
 Or add it by hand: **Settings → Apps → App store → ⋮ → Repositories**, then paste
-`https://github.com/YOUR_GITHUB_USERNAME/ha-vigil-bridge`.
+`https://github.com/martial-plains/ha-vigil-bridge`.
 
 ## Apps
 
