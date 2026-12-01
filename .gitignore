@@ -4,5 +4,4 @@ __pycache__/
 summary.txt
 *-venv/
 .env
-
 .DS_Store

@@ -168,7 +168,10 @@ class NetvueClient:
             "provider": "AGORA_WEBRTC", "mediaBackendVersion": MEDIA_BACKEND,
         })
         if data.get("provider") != "AGORA_WEBRTC" or not data.get("param"):
-            raise NetvueError(f"Netvue returned provider {data.get('provider')}")
+            first = (data.get("param") or [{}])[0]
+            keys = sorted(first.keys()) if isinstance(first, dict) else []
+            raise NetvueError(f"Netvue returned provider {data.get('provider')} "
+                              f"(reply fields {sorted(data.keys())}, param fields {keys})")
         param = data["param"][0]
         return {"appId": app_id_from(param["token"]), "channel": param["channel"], "token": param["token"]}
 
