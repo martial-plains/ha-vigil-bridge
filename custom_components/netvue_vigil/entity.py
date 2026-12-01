@@ -10,20 +10,24 @@ from .const import DOMAIN
 from .coordinator import NetvueCoordinator
 
 
+def device_info(device: dict) -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, device["serialNumber"])},
+        name=device.get("deviceName") or "Netvue camera",
+        manufacturer="Netvue",
+        model=device.get("productCode"),
+        sw_version=device.get("currentFirmware"),
+    )
+
+
 class NetvueEntity(CoordinatorEntity[NetvueCoordinator]):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator: NetvueCoordinator, device: dict) -> None:
         super().__init__(coordinator)
-        self._device = device
+        self._device_data = device
         self._serial = device["serialNumber"]
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._serial)},
-            name=device.get("deviceName") or "Netvue camera",
-            manufacturer="Netvue",
-            model=device.get("productCode"),
-            sw_version=device.get("currentFirmware"),
-        )
+        self._attr_device_info = device_info(device)
 
     @property
     def status(self) -> dict:

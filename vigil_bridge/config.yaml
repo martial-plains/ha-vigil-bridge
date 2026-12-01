@@ -1,5 +1,5 @@
 name: Vigil bridge
-version: "0.3.2"
+version: "0.4.0"
 slug: vigil_bridge
 description: Bridges a Netvue camera (Agora) into go2rtc so Home Assistant can play it
 arch:
@@ -15,9 +15,12 @@ options:
   go2rtc_url: "http://homeassistant.local:1984"
   stream_prefix: vigil
   control_token: ""
+  always_on: []
 schema:
   email: str
   password: password
   go2rtc_url: str
   stream_prefix: str
   control_token: password
+  always_on:
+    - str

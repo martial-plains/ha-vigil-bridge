@@ -25,6 +25,18 @@ Or add it by hand: **Settings → Apps → App store → ⋮ → Repositories**,
    the bridge app address (`http://<HA-IP>:8099`) and its control token, and the go2rtc address
    (`http://<HA-IP>:1984`).
 
+## What you get in Home Assistant
+
+Per camera: a live camera (with a last-frame preview), RTSP address sensor, Start/Stop stream buttons,
+a **Keep streaming** switch (for Frigate), status sensors (Wi-Fi, firmware, storage, motion settings,
+online, sleeping), an **Events (24 h)** sensor plus a `netvue_vigil_event` event for automations,
+a firmware **update** entity (it reports; install in the Netvue app) and downloadable diagnostics.
+
+Setting controls (status light, startup tone, motion detection, speaker volume, motion sensitivity) are
+**experimental and disabled by default**. They use the standard AWS IoT shadow update, which was never
+observed from the Netvue app, and a camera shared with you may refuse them. Enable them under the
+camera's device page (entities named "... control") if you want to try.
+
 ## License
 
 Copyright (c) 2026 Allister Isaiah Harvey

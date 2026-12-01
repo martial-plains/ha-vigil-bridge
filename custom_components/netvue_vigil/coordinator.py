@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import json
 import logging
+import time
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -24,6 +26,9 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry, update_interval=timedelta(seconds=60))
         self.client = client
         self.devices: list[dict] = []
+        self.events: dict[str, list] = {}   # serial -> events in the last 24 hours, newest first as Netvue sends them
+        self._seen: dict[str, set] = {}
+        self._polls = 0
 
     async def _async_setup(self) -> None:
         try:
@@ -35,9 +40,34 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
                 raise ConfigEntryAuthFailed(text) from err
             raise UpdateFailed(str(err)) from err
 
+    async def _poll_events(self, device: dict) -> None:
+        """Read recent events; anything new after the first poll is fired as a netvue_vigil_event."""
+        serial = device["serialNumber"]
+        now = int(time.time() * 1000)
+        try:
+            events = await self.client.events(device, now - 86400000, now, limit=20)
+        except NetvueError as err:
+            _LOGGER.debug("Events for one camera failed: %s", err)
+            return
+        seen = self._seen.get(serial)
+        keys = [json.dumps(e, sort_keys=True, default=str) for e in events]
+        if seen is not None:
+            for event, key in zip(events, keys):
+                if key not in seen:
+                    self.hass.bus.async_fire(f"{DOMAIN}_event", {"serial": serial, "name": device.get("deviceName"),
+                                                                "event": event})
+        self._seen[serial] = set(keys) | (seen or set())
+        self.events[serial] = events
+
     async def _async_update_data(self) -> dict[str, dict]:
         data: dict[str, dict] = {}
         errors = 0
+        self._polls += 1
+        if self._polls % 30 == 0:  # firmware versions change rarely
+            try:
+                self.devices = await self.client.devices() or self.devices
+            except NetvueError:
+                pass
         for device in self.devices:
             serial = device["serialNumber"]
             try:
@@ -47,6 +77,7 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
                 _LOGGER.debug("Status for one camera failed: %s", err)
                 if self.data and serial in self.data:
                     data[serial] = self.data[serial]
+            await self._poll_events(device)
         if self.devices and errors == len(self.devices):
             raise UpdateFailed("Could not read any camera's status")
         return data

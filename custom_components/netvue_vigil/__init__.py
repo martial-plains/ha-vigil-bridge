@@ -16,7 +16,8 @@ from .const import CONF_BRIDGE_TOKEN, CONF_BRIDGE_URL, CONF_GO2RTC_URL
 from .coordinator import NetvueCoordinator
 from .netvue_client import NetvueClient
 
-PLATFORMS = [Platform.CAMERA, Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
+PLATFORMS = [Platform.CAMERA, Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON,
+             Platform.SWITCH, Platform.NUMBER, Platform.UPDATE]
 
 
 @dataclass

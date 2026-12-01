@@ -140,25 +140,57 @@ class NetvueClient:
         data = await self._request("GET", f"{API_LOCAL}/sts/client?area=global&groupId={device['groupId']}&type={kind}")
         return data
 
-    async def shadow(self, device):
-        """The camera's status and settings (AWS IoT device shadow), read only."""
+    async def _iot(self, device, method, body=None):
+        """Signed request to the camera's AWS IoT shadow."""
         creds = await self._sts(device)
         host = device["iotEndpoint"]
         region = device.get("iotRegion") or "us-east-1"
         path = f"/things/{device['serialNumber']}/shadow"
+        payload = json.dumps(body, separators=(",", ":")).encode() if body is not None else b""
         amz = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         headers = {"host": host, "x-amz-date": amz, "x-amz-security-token": creds["sessionToken"]}
-        auth = sigv4_headers("GET", host, path, "", headers, b"", region, "iotdata",
+        auth = sigv4_headers(method, host, path, "", headers, payload, region, "iotdata",
                              creds["accessKeyId"], creds["secretAccessKey"], amz)
         send = {"x-amz-date": amz, "x-amz-security-token": creds["sessionToken"], "authorization": auth}
+        if body is not None:
+            send["content-type"] = "application/json"
         try:
-            async with self._http.get(f"https://{host}{path}", headers=send, timeout=TIMEOUT) as resp:
+            async with self._http.request(method, f"https://{host}{path}", headers=send, data=payload or None,
+                                          timeout=TIMEOUT) as resp:
                 data = await resp.json(content_type=None)
                 if resp.status != 200:
                     raise NetvueError(f"AWS IoT answered HTTP {resp.status}")
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise NetvueError(f"Shadow request failed: {type(err).__name__}") from err
         return data
+
+    async def shadow(self, device):
+        """The camera's status and settings (AWS IoT device shadow)."""
+        return await self._iot(device, "GET")
+
+    # The only settings this client will write. Values are checked before anything is sent.
+    WRITABLE = {
+        "statusLight": lambda v: isinstance(v, bool),
+        "startUpTone": lambda v: isinstance(v, bool),
+        "speakerVolume": lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 100,
+        "motion": lambda v: isinstance(v, dict) and set(v) <= {"on", "sensitivity"} and v
+                  and all(isinstance(x, (bool, int)) for x in v.values()),
+    }
+
+    async def set_desired(self, device, desired):
+        """Change a setting by updating the shadow's desired state; the camera applies it when awake.
+        Experimental: the request is the standard AWS IoT shadow update, never observed from the app."""
+        for key, value in desired.items():
+            check = self.WRITABLE.get(key)
+            if check is None or not check(value):
+                raise NetvueError(f"Refusing to write {key}={value!r}")
+        try:
+            return await self._iot(device, "POST", {"state": {"desired": desired}})
+        except NetvueError as err:
+            if "HTTP 403" in str(err):
+                raise NetvueError("Netvue refused the change; this account may not be allowed to change "
+                                  "settings (a camera shared with you may be read-only)") from err
+            raise
 
     async def play(self, device):
         """Ask Netvue for a live session. The reply says which media service it picked."""
@@ -214,10 +246,16 @@ class NetvueClient:
 
 def summarize_status(shadow):
     """The useful parts of a shadow, without network names, addresses or keys."""
-    rep = (shadow.get("state") or {}).get("reported") or {}
+    state = shadow.get("state") or {}
+    rep = state.get("reported") or {}
+    want = state.get("desired") or {}
     net = rep.get("netStatus") or {}
     motion = rep.get("motion") or {}
+    want_motion = want.get("motion") or {}
     return {
+        "want_status_light": want.get("statusLight"), "want_startup_tone": want.get("startUpTone"),
+        "want_speaker_volume": want.get("speakerVolume"), "want_motion_on": want_motion.get("on"),
+        "want_motion_sensitivity": want_motion.get("sensitivity"),
         "online": rep.get("connected"), "sleeping": rep.get("sleep"),
         "wifi_signal": net.get("wifiSignalStrength"), "wifi_noise": net.get("wifiNoiseStrength"),
         "firmware": rep.get("romVersion"), "upgrade_state": rep.get("upgradeState"),

@@ -6,10 +6,11 @@
 GET  /cameras?token=T                       list cameras and their go2rtc stream names
 POST /start?token=T&camera=X&minutes=10     X = number, stream name, or "all"
 POST /stop?token=T&camera=X                 same choices for X
+POST /always_on?token=T&camera=X&on=true    keep X streaming (remembered across restarts)
 GET  /status?token=T
 If the account has one camera, "camera" can be left out.
 """
-import asyncio, json, pathlib, re, secrets, sys, threading, uuid
+import asyncio, json, pathlib, re, secrets, sys, threading, time, uuid
 
 import aiohttp
 from aiohttp import web
@@ -21,7 +22,7 @@ import vigil_bridge as bridge
 OPTS = json.load(open("/data/options.json"))
 KEY = secrets.token_urlsafe(16)
 BASE = OPTS["go2rtc_url"].rstrip("/")
-state = {"client": None, "devices": [], "streams": [], "tasks": {}, "loop": None, "relay": {}}
+state = {"client": None, "devices": [], "streams": [], "tasks": {}, "loop": None, "relay": {}, "keep": {}}
 
 
 def stable_udid():
@@ -81,6 +82,97 @@ async def ensure_stream(index):
                 print(f"[{index}] go2rtc would not create stream '{name}' (HTTP {resp.status})", flush=True)
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
         print(f"[{index}] cannot reach go2rtc at {BASE}: {type(err).__name__}", flush=True)
+
+
+async def is_live(index):
+    """True when go2rtc has a real feed for the camera (the placeholder source does not count)."""
+    try:
+        async with state["client"]._http.get(f"{BASE}/api/streams", params={"src": state["streams"][index]},
+                                             timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            data = await resp.json(content_type=None)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        return False
+    return isinstance(data, dict) and any(p.get("url") != PLACEHOLDER for p in data.get("producers") or [])
+
+
+OVERRIDES = pathlib.Path("/data/always_on.json")  # {"on": [stream names], "off": [stream names]}
+
+
+def load_overrides():
+    try:
+        data = json.loads(OVERRIDES.read_text())
+        return set(data.get("on", [])), set(data.get("off", []))
+    except (OSError, ValueError):
+        return set(), set()
+
+
+def save_override(stream, on):
+    yes, no = load_overrides()
+    yes.discard(stream)
+    no.discard(stream)
+    (yes if on else no).add(stream)
+    OVERRIDES.write_text(json.dumps({"on": sorted(yes), "off": sorted(no)}))
+
+
+def always_on_indexes():
+    """Cameras kept streaming: the always_on option (camera name, stream name, number, or 'all'),
+    plus or minus whatever was switched on or off from Home Assistant."""
+    wanted = {str(x).strip().lower() for x in OPTS.get("always_on", []) if str(x).strip()}
+    yes, no = load_overrides()
+    result = []
+    for i, d in enumerate(state["devices"]):
+        stream = state["streams"][i]
+        names = {str(i), stream.lower(), (d.get("deviceName") or "").lower()}
+        chosen = "all" in wanted or bool(wanted & names)
+        if stream in yes:
+            chosen = True
+        if stream in no:
+            chosen = False
+        if chosen:
+            result.append(i)
+    return result
+
+
+SEGMENT_MINUTES = 25   # one browser session; a fresh one replaces it just before Netvue may cut it off
+STALL_SECONDS = 75     # restart a session that is not delivering video for this long
+
+
+async def keep_alive(index):
+    """Keep a camera streaming: restart its session when it ends or stalls."""
+    delay = 5
+    try:
+        while True:
+            await ensure_stream(index)
+            task = asyncio.create_task(run_session(index, SEGMENT_MINUTES))
+            state["tasks"][index] = task
+            began, quiet_since = time.monotonic(), None
+            while not task.done():
+                await asyncio.sleep(10)
+                if await is_live(index):
+                    quiet_since = None
+                    delay = 5
+                elif time.monotonic() - began > 45:
+                    quiet_since = quiet_since or time.monotonic()
+                    if time.monotonic() - quiet_since > STALL_SECONDS:
+                        print(f"[{index}] no video for {STALL_SECONDS}s, restarting the session", flush=True)
+                        task.cancel()
+                        break
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 120)  # back off if it keeps failing
+    except asyncio.CancelledError:
+        task = state["tasks"].get(index)
+        if task:
+            task.cancel()
+        raise
+
+
+def start_keep_alive(index):
+    existing = state["keep"].get(index)
+    if existing is None or existing.done():
+        state["keep"][index] = asyncio.create_task(keep_alive(index))
+        return True
+    return False
 
 
 def whip_url(cam):
@@ -157,7 +249,8 @@ async def prepare(request):
 async def cameras(request):
     await prepare(request)
     return web.json_response([
-        {"index": i, "name": d.get("deviceName"), "stream": state["streams"][i], "running": i in state["tasks"]}
+        {"index": i, "name": d.get("deviceName"), "stream": state["streams"][i], "running": i in state["tasks"],
+         "always_on": i in always_on_indexes()}
         for i, d in enumerate(state["devices"])
     ])
 
@@ -167,7 +260,10 @@ async def start(request):
     minutes = min(float(request.query.get("minutes", 10)), 30)
     started = []
     for i in pick(request):
-        if i not in state["tasks"]:
+        if i in always_on_indexes():
+            if start_keep_alive(i):
+                started.append(state["streams"][i])
+        elif i not in state["tasks"]:
             await ensure_stream(i)
             state["tasks"][i] = asyncio.create_task(run_session(i, minutes))
             started.append(state["streams"][i])
@@ -178,11 +274,35 @@ async def stop(request):
     await prepare(request)
     stopped = []
     for i in pick(request):
+        keeper = state["keep"].pop(i, None)
+        if keeper:
+            keeper.cancel()
         task = state["tasks"].get(i)
         if task:
             task.cancel()
+        if keeper or task:
             stopped.append(state["streams"][i])
     return web.json_response({"stopping": stopped})
+
+
+async def always_on(request):
+    """POST /always_on?camera=X&on=true|false : keep a camera streaming (or stop doing so), remembered."""
+    await prepare(request)
+    on = request.query.get("on", "true").lower() in ("1", "true", "yes", "on")
+    changed = []
+    for i in pick(request):
+        save_override(state["streams"][i], on)
+        if on:
+            start_keep_alive(i)
+        else:
+            keeper = state["keep"].pop(i, None)
+            if keeper:
+                keeper.cancel()
+            task = state["tasks"].get(i)
+            if task:
+                task.cancel()
+        changed.append(state["streams"][i])
+    return web.json_response({"always_on": on, "cameras": changed})
 
 
 async def status(request):
@@ -198,7 +318,7 @@ async def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     app = web.Application()
     app.add_routes([web.get("/cameras", cameras), web.post("/start", start),
-                    web.post("/stop", stop), web.get("/status", status)])
+                    web.post("/stop", stop), web.post("/always_on", always_on), web.get("/status", status)])
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", 8099).start()
@@ -206,6 +326,10 @@ async def main():
         await ensure_login()  # prints the camera list and stream names to the log
     except NetvueError as err:
         print(f"Netvue login failed: {err}", flush=True)
+    if state["client"] is not None:
+        for i in always_on_indexes():
+            print(f"camera {i}: always on, keeping a session running", flush=True)
+            start_keep_alive(i)
     print("Vigil bridge ready on port 8099", flush=True)
     await asyncio.Event().wait()
 

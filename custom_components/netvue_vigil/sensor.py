@@ -45,6 +45,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NetvueConfigEntry, add: 
         streams = {c["name"]: c["stream"] for c in await data.bridge.cameras()}
     except BridgeError:
         streams = {}
+    entities.extend(NetvueEventsSensor(coordinator, d) for d in coordinator.devices)
     for d in coordinator.devices:
         stream = streams.get(d.get("deviceName"))
         if stream:
@@ -78,3 +79,25 @@ class NetvueRtspSensor(NetvueEntity, SensorEntity):
     @property
     def native_value(self) -> str:
         return self._url
+
+
+class NetvueEventsSensor(NetvueEntity, SensorEntity):
+    """How many events Netvue lists for the camera in the last 24 hours. New ones also fire a
+    `netvue_vigil_event` event with the raw data, for automations."""
+
+    _attr_name = "Events (24 h)"
+    _attr_icon = "mdi:bell-ring"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator, device: dict) -> None:
+        super().__init__(coordinator, device)
+        self._attr_unique_id = f"{self._serial}_events_24h"
+
+    @property
+    def native_value(self) -> int:
+        return len(self.coordinator.events.get(self._serial, []))
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        events = self.coordinator.events.get(self._serial, [])
+        return {"latest": events[0]} if events else {}

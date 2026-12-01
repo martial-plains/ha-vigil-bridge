@@ -45,3 +45,10 @@ only the ones you are watching.
 - Needs an x86-64 (amd64) machine; it runs real Google Chrome inside the app.
 - The first install takes a few minutes while Chrome downloads.
 - Your credentials stay in this app's options on your own Home Assistant.
+
+## Always on (for Frigate)
+
+List cameras in the `always_on` option (a camera name, a stream name, a number, or `all`) and the app keeps
+a session running for them from start-up: it starts a fresh one every 25 minutes and restarts one that
+stops delivering video. Expect a gap of 20 to 40 seconds each time a session is replaced, and the camera
+stays awake. This is experimental; Netvue may limit very long sessions.

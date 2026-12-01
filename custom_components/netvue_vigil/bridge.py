@@ -60,6 +60,9 @@ class Bridge:
         # the placeholder source never carries video; only a real feed counts
         return any(p.get("url") != PLACEHOLDER_SOURCE for p in data.get("producers") or [])
 
+    async def set_always_on(self, stream: str, on: bool) -> None:
+        await self._call("POST", "/always_on", camera=stream, on="true" if on else "false")
+
     async def snapshot(self, stream: str) -> bytes | None:
         try:
             async with self._http.get(f"{self.go2rtc}/api/frame.jpeg", params={"src": stream}, timeout=TIMEOUT) as resp:
