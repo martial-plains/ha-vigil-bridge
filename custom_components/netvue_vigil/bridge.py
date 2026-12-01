@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import aiohttp
 
+from .const import PLACEHOLDER_SOURCE
+
 TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 
@@ -53,7 +55,10 @@ class Bridge:
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError):
             return False
-        return bool(isinstance(data, dict) and data.get("producers"))
+        if not isinstance(data, dict):
+            return False
+        # the placeholder source never carries video; only a real feed counts
+        return any(p.get("url") != PLACEHOLDER_SOURCE for p in data.get("producers") or [])
 
     async def snapshot(self, stream: str) -> bytes | None:
         try:

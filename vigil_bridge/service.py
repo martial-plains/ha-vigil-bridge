@@ -64,15 +64,22 @@ def relay_signal(cam, body):  # runs in the page server's thread
         raise ValueError(str(err))
 
 
+PLACEHOLDER = "rtsp://127.0.0.1:9/none"  # go2rtc ignores streams with no source, so give it one that never connects
+
+
 async def ensure_stream(index):
-    """Create the empty go2rtc stream if it is missing, so no go2rtc config edit is needed."""
+    """Create the go2rtc stream if it is missing, so no go2rtc config edit is needed."""
     name = state["streams"][index]
+    http = state["client"]._http
+    timeout = aiohttp.ClientTimeout(total=10)
     try:
-        async with state["client"]._http.put(f"{BASE}/api/streams", params={"name": name, "src": ""},
-                                             timeout=aiohttp.ClientTimeout(total=10)) as resp:
+        async with http.get(f"{BASE}/api/streams", timeout=timeout) as resp:
+            if name in (await resp.json(content_type=None) or {}):
+                return  # already there; changing it could drop a running feed
+        async with http.put(f"{BASE}/api/streams", params={"name": name, "src": PLACEHOLDER}, timeout=timeout) as resp:
             if resp.status >= 400:
                 print(f"[{index}] go2rtc would not create stream '{name}' (HTTP {resp.status})", flush=True)
-    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
         print(f"[{index}] cannot reach go2rtc at {BASE}: {type(err).__name__}", flush=True)
 
 
