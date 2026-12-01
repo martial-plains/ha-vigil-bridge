@@ -64,6 +64,18 @@ def relay_signal(cam, body):  # runs in the page server's thread
         raise ValueError(str(err))
 
 
+async def ensure_stream(index):
+    """Create the empty go2rtc stream if it is missing, so no go2rtc config edit is needed."""
+    name = state["streams"][index]
+    try:
+        async with state["client"]._http.put(f"{BASE}/api/streams", params={"name": name, "src": ""},
+                                             timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            if resp.status >= 400:
+                print(f"[{index}] go2rtc would not create stream '{name}' (HTTP {resp.status})", flush=True)
+    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        print(f"[{index}] cannot reach go2rtc at {BASE}: {type(err).__name__}", flush=True)
+
+
 def whip_url(cam):
     return f"{BASE}/api/webrtc?dst={state['streams'][int(cam)]}"
 
@@ -149,6 +161,7 @@ async def start(request):
     started = []
     for i in pick(request):
         if i not in state["tasks"]:
+            await ensure_stream(i)
             state["tasks"][i] = asyncio.create_task(run_session(i, minutes))
             started.append(state["streams"][i])
     return web.json_response({"started": started, "minutes": minutes})

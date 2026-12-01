@@ -13,12 +13,9 @@ so Home Assistant can play it.
    - `control_token`: a long random string; it protects the start/stop address
 3. Start the app and open its **Log** tab. It lists every camera on the account and its stream
    name, for example `camera 0: Front Door -> stream 'vigil_front_door'`.
-4. In the go2rtc app's configuration, add one empty stream per camera, using those names:
-   ```yaml
-   streams:
-     vigil_front_door: ""
-     vigil_garage: ""
-   ```
+4. Nothing to add in go2rtc: the app creates each camera's stream itself the first time you start it.
+   If the log says it could not create a stream, add `vigil_front_door: ""` style lines under `streams:`
+   in go2rtc's configuration instead.
 5. For each camera, add a **Generic Camera** with the stream source
    `rtsp://<HA-IP>:8554/<stream name>`.
 
