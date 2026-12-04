@@ -17,7 +17,7 @@ from .coordinator import NetvueCoordinator
 from .netvue_client import NetvueClient
 
 PLATFORMS = [Platform.CAMERA, Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON,
-             Platform.SWITCH, Platform.NUMBER, Platform.UPDATE]
+             Platform.SWITCH, Platform.NUMBER, Platform.UPDATE, Platform.EVENT]
 
 
 @dataclass

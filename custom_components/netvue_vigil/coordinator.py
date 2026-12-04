@@ -20,6 +20,14 @@ from .netvue_client import NetvueClient, NetvueError, summarize_status
 
 _LOGGER = logging.getLogger(__name__)
 _PRIVATE = {"wifiSsid", "wifiIp", "localKey", "wifiPort"}
+PHOTO_DAYS = 14  # event pictures older than this are deleted
+
+
+def event_key(event: dict) -> str:
+    """Identifies an event even if Netvue later changes its details (isReady, status)."""
+    if event.get("alarmId"):
+        return str(event["alarmId"])
+    return json.dumps(event, sort_keys=True, default=str)
 
 
 def scrub(value):
@@ -76,9 +84,16 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             name = re.sub(r"[^A-Za-z0-9_-]", "", f"{device['serialNumber']}_{event.get('alarmId')}") + ".jpg"
             path = Path(media) / "netvue" / name
 
+            prefixes = tuple(f"{d['serialNumber']}_" for d in self.devices)
+
             def save() -> None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(image)
+                cutoff = time.time() - PHOTO_DAYS * 86400
+                for old in path.parent.glob("*.jpg"):
+                    # only files named like ours (<serial>_<alarmId>.jpg) are ever deleted
+                    if old.name.startswith(prefixes) and old.stat().st_mtime < cutoff:
+                        old.unlink(missing_ok=True)
 
             await self.hass.async_add_executor_job(save)
         except (NetvueError, OSError, KeyError) as err:
@@ -103,14 +118,18 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             _LOGGER.debug("Events for one camera failed: %s", err)
             return
         seen = self._seen.get(serial)
-        keys = [json.dumps(e, sort_keys=True, default=str) for e in events]
+        keys = [event_key(e) for e in events]
+        waiting = set()  # new events whose picture is not uploaded yet; looked at again next poll
         if seen is not None:
             for event, key in zip(events, keys):
                 if key not in seen:
+                    if event.get("isReady") is False:
+                        waiting.add(key)
+                        continue
                     image = await self._save_picture(device, event)
                     self.hass.bus.async_fire(f"{DOMAIN}_event", {"serial": serial, "name": device.get("deviceName"),
                                                                 "event": event, "image": image})
-        self._seen[serial] = set(keys) | (seen or set())
+        self._seen[serial] = (set(keys) - waiting) | (seen or set())
         self.events[serial] = events
 
     async def _async_update_data(self) -> dict[str, dict]:

@@ -1,0 +1,16 @@
+# Check the entity IDs under Developer Tools > States.
+alias: Netvue camera offline
+triggers:
+  - trigger: state
+    entity_id:
+      - binary_sensor.east_side_yard_front_door_side_step_online
+      - binary_sensor.front_yard_frontyard_garage_online
+    to: "off"
+    for:
+      minutes: 5
+actions:
+  - action: notify.mobile_app_isaiahs_iphone
+    data:
+      title: Camera offline
+      message: "{{ trigger.to_state.name }} has been off for 5 minutes."
+mode: parallel

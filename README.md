@@ -30,6 +30,7 @@ Or add it by hand: **Settings → Apps → App store → ⋮ → Repositories**,
 Per camera: a live camera (with a last-frame preview), RTSP address sensor, Start/Stop stream buttons,
 a **Keep streaming** switch (for Frigate), status sensors (Wi-Fi, firmware, storage, motion settings,
 online, sleeping), an **Events (24 h)** sensor plus a `netvue_vigil_event` event for automations,
+a **Motion** event entity,
 a firmware **update** entity (it reports; install in the Netvue app) and downloadable diagnostics.
 
 Setting controls (status light, startup tone, motion detection, speaker volume, motion sensitivity) are
@@ -39,19 +40,12 @@ camera's device page (entities named "... control") if you want to try.
 
 ## Phone notifications
 
-The integration fires a `netvue_vigil_event` event for every new event Netvue lists. Use it in an automation:
+The integration fires a `netvue_vigil_event` event for every new event Netvue lists. When the event has a
+picture, it is saved in the local media folder (`netvue/`) and its address is in
+`trigger.event.data.image`. Pictures older than 14 days are deleted. The picture download is new and has
+not yet been confirmed against Netvue; if it fails, the log says `Event picture not saved`.
 
-```yaml
-alias: Netvue event notification
-triggers:
-  - trigger: event
-    event_type: netvue_vigil_event
-actions:
-  - action: notify.mobile_app_YOUR_PHONE
-    data:
-      title: "{{ trigger.event.data.name }}"
-      message: "Netvue reported activity"
-```
+Ready-made automations are in [examples/](examples/).
 
 Netvue only lists events when motion detection is on for the camera, so turn that on first. For people and
 vehicle alerts that do not depend on Netvue, use Frigate on the camera's RTSP stream.

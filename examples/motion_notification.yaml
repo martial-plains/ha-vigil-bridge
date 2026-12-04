@@ -1,0 +1,19 @@
+# Replace the notify action with your phone's.
+alias: Netvue motion notification
+triggers:
+  - trigger: event
+    event_type: netvue_vigil_event
+conditions:
+  - condition: template
+    value_template: "{{ trigger.event.data.event.alarmId is defined }}"
+actions:
+  - action: notify.mobile_app_isaiahs_iphone
+    data:
+      title: Motion detected
+      message: >-
+        Motion detected in {{ trigger.event.data.name }} at {{
+        now().strftime('%-I:%M %p') }}
+      data:
+        image: "{{ trigger.event.data.image or '' }}"
+        tag: "netvue-{{ trigger.event.data.serial }}"
+mode: parallel
