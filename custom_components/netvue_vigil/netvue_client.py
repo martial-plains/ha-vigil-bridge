@@ -174,6 +174,33 @@ class NetvueClient:
             raise
         return data
 
+    async def event_image(self, device, pic):
+        """The JPEG for an event's `pic` field ('bucket:key'), read from Netvue's S3 storage."""
+        match = re.fullmatch(r"(nvs-([a-z]{2}-[a-z]+-\d)-[a-z0-9-]+):([A-Za-z0-9_./-]+)", pic or "")
+        if not match:  # never send credentials to an unexpected host
+            raise NetvueError("Unexpected picture location")
+        bucket, region, key = match.groups()
+        creds = await self._sts(device, service="S3")
+        host = f"{bucket}.s3.{region}.amazonaws.com"
+        path = "/" + urllib.parse.quote(key)
+        amz = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        headers = {"host": host, "x-amz-content-sha256": hashlib.sha256(b"").hexdigest(),
+                   "x-amz-date": amz, "x-amz-security-token": creds["sessionToken"]}
+        auth = sigv4_headers("GET", host, path, "", headers, b"", region, "s3",
+                             creds["accessKeyId"], creds["secretAccessKey"], amz)
+        send = {k: v for k, v in headers.items() if k != "host"}
+        send["authorization"] = auth
+        try:
+            async with self._http.get(f"https://{host}{path}", headers=send, timeout=TIMEOUT) as resp:
+                if resp.status != 200:
+                    raise NetvueError(f"Picture download answered HTTP {resp.status}")
+                image = await resp.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise NetvueError(f"Picture download failed: {type(err).__name__}") from err
+        if not image.startswith(b"\xff\xd8"):
+            raise NetvueError("Downloaded picture is not a JPEG")
+        return image
+
     async def shadow(self, device):
         """The camera's status and settings (AWS IoT device shadow)."""
         return await self._iot(device, "GET")

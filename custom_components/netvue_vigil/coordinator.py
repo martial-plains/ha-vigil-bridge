@@ -6,6 +6,8 @@ from __future__ import annotations
 from datetime import timedelta
 import json
 import logging
+from pathlib import Path
+import re
 import time
 
 from homeassistant.config_entries import ConfigEntry
@@ -64,6 +66,26 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         cutoff = time.time() - 86400
         self.seen_motion[device["serialNumber"]] = [x for x in log if x[0] >= cutoff]
 
+    async def _save_picture(self, device: dict, event: dict) -> str | None:
+        """Save the event's picture in the local media folder; return its address for notifications."""
+        media = self.hass.config.media_dirs.get("local")
+        if not media or not event.get("pic"):
+            return None
+        try:
+            image = await self.client.event_image(device, event["pic"])
+            name = re.sub(r"[^A-Za-z0-9_-]", "", f"{device['serialNumber']}_{event.get('alarmId')}") + ".jpg"
+            path = Path(media) / "netvue" / name
+
+            def save() -> None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(image)
+
+            await self.hass.async_add_executor_job(save)
+        except (NetvueError, OSError, KeyError) as err:
+            _LOGGER.warning("Event picture not saved: %s", err)
+            return None
+        return f"/media/local/netvue/{name}"
+
     async def _poll_events(self, device: dict) -> None:
         """Read recent events; anything new after the first poll is fired as a netvue_vigil_event."""
         serial = device["serialNumber"]
@@ -85,8 +107,9 @@ class NetvueCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         if seen is not None:
             for event, key in zip(events, keys):
                 if key not in seen:
+                    image = await self._save_picture(device, event)
                     self.hass.bus.async_fire(f"{DOMAIN}_event", {"serial": serial, "name": device.get("deviceName"),
-                                                                "event": event})
+                                                                "event": event, "image": image})
         self._seen[serial] = set(keys) | (seen or set())
         self.events[serial] = events
 
